@@ -10,6 +10,17 @@ from curl_cffi import requests
 
 LINKEDIN_GUEST_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 
+JOB_TYPE_MAP = {
+    "fulltime": "F",
+    "full-time": "F",
+    "parttime": "P",
+    "part-time": "P",
+    "contract": "C",
+    "temporary": "T",
+    "intern": "I",
+    "internship": "I",
+}
+
 
 class LinkedInScraper:
     """Rate-limited LinkedIn guest jobs scraper using Chrome TLS impersonation."""
@@ -20,8 +31,12 @@ class LinkedInScraper:
         self.min_delay_sec = min_delay_sec
         self.max_delay_sec = max_delay_sec
 
-    def _fetch_sync(self, query: str, location: str, start: int = 0) -> str:
-        params = urlencode({"keywords": query, "location": location, "start": start})
+    def _fetch_sync(self, query: str, location: str, start: int = 0, job_type: str = "") -> str:
+        query_params: dict[str, Any] = {"keywords": query, "location": location, "start": start}
+        jt_code = JOB_TYPE_MAP.get(job_type.lower())
+        if jt_code:
+            query_params["f_JT"] = jt_code
+        params = urlencode(query_params)
         url = f"{LINKEDIN_GUEST_URL}?{params}"
         resp = requests.get(
             url,
@@ -64,7 +79,7 @@ class LinkedInScraper:
             )
         return jobs
 
-    async def search(self, query: str, location: str, limit: int = 10) -> list[dict[str, Any]]:
+    async def search(self, query: str, location: str, limit: int = 10, job_type: str = "") -> list[dict[str, Any]]:
         """Serialize requests with a jittered delay to protect the VPS IP."""
         async with self._lock:
             now = time.monotonic()
@@ -73,7 +88,7 @@ class LinkedInScraper:
             if self._last_request_at > 0 and elapsed < target_delay:
                 await asyncio.sleep(target_delay - elapsed)
 
-            html = await asyncio.to_thread(self._fetch_sync, query, location, 0)
+            html = await asyncio.to_thread(self._fetch_sync, query, location, 0, job_type)
             self._last_request_at = time.monotonic()
             return self._parse_html(html, limit=limit)
 

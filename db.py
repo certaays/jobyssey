@@ -31,8 +31,9 @@ class Database:
                     user_id INTEGER NOT NULL,
                     query TEXT NOT NULL,
                     location TEXT NOT NULL,
+                    job_type TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
-                    UNIQUE(user_id, query, location)
+                    UNIQUE(user_id, query, location, job_type)
                 );
 
                 CREATE TABLE IF NOT EXISTS seen_jobs (
@@ -44,6 +45,9 @@ class Database:
                 );
                 """
             )
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(subscriptions)").fetchall()]
+            if "job_type" not in cols:
+                conn.execute("ALTER TABLE subscriptions ADD COLUMN job_type TEXT NOT NULL DEFAULT ''")
 
     def get_cached_jobs(self, query_key: str, ttl_minutes: int) -> list[dict[str, Any]] | None:
         cutoff = int(time.time()) - (ttl_minutes * 60)
@@ -69,26 +73,26 @@ class Database:
                 (query_key, json.dumps(jobs), int(time.time())),
             )
 
-    def add_subscription(self, user_id: int, query: str, location: str) -> tuple[bool, int]:
+    def add_subscription(self, user_id: int, query: str, location: str, job_type: str = "") -> tuple[bool, int]:
         """Returns (created, sub_id). If already exists, created is False."""
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT id FROM subscriptions WHERE user_id = ? AND query = ? AND location = ?",
-                (user_id, query, location),
+                "SELECT id FROM subscriptions WHERE user_id = ? AND query = ? AND location = ? AND job_type = ?",
+                (user_id, query, location, job_type),
             ).fetchone()
             if existing:
                 return False, existing["id"]
 
             cur = conn.execute(
-                "INSERT INTO subscriptions (user_id, query, location, created_at) VALUES (?, ?, ?, ?)",
-                (user_id, query, location, int(time.time())),
+                "INSERT INTO subscriptions (user_id, query, location, job_type, created_at) VALUES (?, ?, ?, ?, ?)",
+                (user_id, query, location, job_type, int(time.time())),
             )
             return True, int(cur.lastrowid)
 
     def list_subscriptions(self, user_id: int) -> list[sqlite3.Row]:
         with self._connect() as conn:
             return conn.execute(
-                "SELECT id, query, location, created_at FROM subscriptions WHERE user_id = ? ORDER BY id ASC",
+                "SELECT id, query, location, job_type, created_at FROM subscriptions WHERE user_id = ? ORDER BY id ASC",
                 (user_id,),
             ).fetchall()
 
@@ -103,7 +107,7 @@ class Database:
     def get_all_subscriptions(self) -> list[sqlite3.Row]:
         with self._connect() as conn:
             return conn.execute(
-                "SELECT id, user_id, query, location FROM subscriptions ORDER BY id ASC"
+                "SELECT id, user_id, query, location, job_type FROM subscriptions ORDER BY id ASC"
             ).fetchall()
 
     def filter_and_mark_seen(self, sub_id: int, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:

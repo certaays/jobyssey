@@ -9,7 +9,7 @@ from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from db import Database
-from scraper import LinkedInScraper
+from scraper import JOB_TYPE_MAP, LinkedInScraper
 
 load_dotenv()
 
@@ -29,12 +29,25 @@ db = Database(DB_PATH)
 scraper = LinkedInScraper()
 
 
-def parse_query_and_location(args: list[str]) -> tuple[str, str]:
+def parse_query_args(args: list[str]) -> tuple[str, str, str]:
     raw = " ".join(args).strip()
-    if "|" in raw:
-        q, loc = raw.split("|", 1)
-        return q.strip(), loc.strip() or DEFAULT_LOCATION
-    return raw, DEFAULT_LOCATION
+    parts = [p.strip() for p in raw.split("|")]
+    query = parts[0] if parts else ""
+    location = DEFAULT_LOCATION
+    job_type = ""
+
+    if len(parts) == 2:
+        if parts[1].lower() in JOB_TYPE_MAP:
+            job_type = parts[1].lower()
+        elif parts[1]:
+            location = parts[1]
+    elif len(parts) >= 3:
+        if parts[1]:
+            location = parts[1]
+        if parts[2].lower() in JOB_TYPE_MAP:
+            job_type = parts[2].lower()
+
+    return query, location, job_type
 
 
 def format_jobs(jobs: list[dict[str, Any]], header: str) -> str:
@@ -51,14 +64,14 @@ def format_jobs(jobs: list[dict[str, Any]], header: str) -> str:
     return "\n\n".join(lines)
 
 
-async def get_jobs_cached(query: str, location: str) -> tuple[list[dict[str, Any]], bool]:
+async def get_jobs_cached(query: str, location: str, job_type: str = "") -> tuple[list[dict[str, Any]], bool]:
     """Returns (jobs, from_cache)."""
-    cache_key = f"linkedin:{query.lower()}:{location.lower()}"
+    cache_key = f"linkedin:{query.lower()}:{location.lower()}:{job_type.lower()}"
     cached = db.get_cached_jobs(cache_key, CACHE_TTL_MINUTES)
     if cached is not None:
         return cached, True
 
-    jobs = await scraper.search(query, location, limit=10)
+    jobs = await scraper.search(query, location, limit=10, job_type=job_type)
     db.set_cached_jobs(cache_key, jobs)
     return jobs, False
 
@@ -68,7 +81,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "<b>LinkedIn Job Bot</b>\n\n"
         "Search jobs on-demand or subscribe to automatic alerts:\n"
         "• /search &lt;query&gt; — Instant search\n"
-        "• /search &lt;query&gt; | &lt;location&gt; — Search with custom location\n"
+        "• /search &lt;query&gt; | &lt;location&gt; | &lt;type&gt; — Filter by location &amp; type (fulltime, parttime, contract, intern)\n"
         "• /subscribe &lt;query&gt; — Get notified of new jobs\n"
         "• /list — View your active subscriptions\n"
         "• /unsubscribe &lt;id&gt; — Remove a subscription\n"
@@ -78,16 +91,17 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query, location = parse_query_and_location(context.args)
+    query, location, job_type = parse_query_args(context.args)
     if not query:
-        await update.message.reply_text("Usage: /search <query> (e.g. /search business analyst)")
+        await update.message.reply_text("Usage: /search <query> (e.g. /search business analyst | Jakarta | fulltime)")
         return
 
-    msg = await update.message.reply_text(f"Searching LinkedIn for '{query}' in {location}...")
+    type_label = f" [{job_type}]" if job_type else ""
+    msg = await update.message.reply_text(f"Searching LinkedIn for '{query}' in {location}{type_label}...")
     try:
-        jobs, from_cache = await get_jobs_cached(query, location)
+        jobs, from_cache = await get_jobs_cached(query, location, job_type)
         tag = " (cached)" if from_cache else ""
-        text = format_jobs(jobs, f"Results for '{query}' in {location}{tag}")
+        text = format_jobs(jobs, f"Results for '{query}' in {location}{type_label}{tag}")
         await msg.edit_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
     except Exception as exc:
         logger.exception("Search failed")
@@ -95,21 +109,22 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def subscribe_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query, location = parse_query_and_location(context.args)
+    query, location, job_type = parse_query_args(context.args)
     if not query:
-        await update.message.reply_text("Usage: /subscribe <query> (e.g. /subscribe business analyst)")
+        await update.message.reply_text("Usage: /subscribe <query> (e.g. /subscribe business analyst | parttime)")
         return
 
     user_id = update.effective_user.id
-    created, sub_id = db.add_subscription(user_id, query, location)
+    created, sub_id = db.add_subscription(user_id, query, location, job_type)
+    type_label = f" [{job_type}]" if job_type else ""
     if not created:
         await update.message.reply_text(
-            f"You're already subscribed to '{query}' in {location} (ID: {sub_id})."
+            f"You're already subscribed to '{query}' in {location}{type_label} (ID: {sub_id})."
         )
         return
 
     await update.message.reply_text(
-        f"Subscribed! (ID: {sub_id}) — '{query}' in {location}.\n"
+        f"Subscribed! (ID: {sub_id}) — '{query}' in {location}{type_label}.\n"
         f"I'll check every {ALERT_INTERVAL_MINUTES} minutes and send you new matches."
     )
 
@@ -122,7 +137,8 @@ async def list_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     lines = ["<b>Your Subscriptions:</b>"]
     for sub in subs:
-        lines.append(f"• <code>{sub['id']}</code>: {html.escape(sub['query'])} ({html.escape(sub['location'])})")
+        jt = f" [{html.escape(sub['job_type'])}]" if sub["job_type"] else ""
+        lines.append(f"• <code>{sub['id']}</code>: {html.escape(sub['query'])} ({html.escape(sub['location'])}){jt}")
     lines.append("\nUse /unsubscribe &lt;id&gt; to remove one.")
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
@@ -148,12 +164,14 @@ async def check_subscriptions_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.info("Checking %d subscriptions...", len(subs))
     for sub in subs:
         try:
-            jobs, _ = await get_jobs_cached(sub["query"], sub["location"])
+            job_type = sub["job_type"]
+            jobs, _ = await get_jobs_cached(sub["query"], sub["location"], job_type)
             new_jobs = db.filter_and_mark_seen(sub["id"], jobs)
             if new_jobs:
+                type_label = f" [{job_type}]" if job_type else ""
                 text = format_jobs(
                     new_jobs,
-                    f"New jobs for '{sub['query']}' in {sub['location']}",
+                    f"New jobs for '{sub['query']}' in {sub['location']}{type_label}",
                 )
                 await context.bot.send_message(
                     chat_id=sub["user_id"],
