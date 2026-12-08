@@ -57,7 +57,11 @@ class LinkedInScraper:
         work_type: str = "",
         time_range: str = "",
     ) -> str:
-        query_params: dict[str, Any] = {"keywords": query, "location": location, "start": start}
+        effective_query = query
+        if work_type.lower() in ("remote", "hybrid") and work_type.lower() not in query.lower():
+            effective_query = f"{query} {work_type.lower()}"
+
+        query_params: dict[str, Any] = {"keywords": effective_query, "location": location, "start": start}
         if jt_code := JOB_TYPE_MAP.get(job_type.lower()):
             query_params["f_JT"] = jt_code
         if wt_code := WORK_TYPE_MAP.get(work_type.lower()):
