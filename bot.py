@@ -95,8 +95,11 @@ async def get_jobs_cached(
         return jobs, False, "LinkedIn"
     except Exception as exc:
         logger.warning("LinkedIn failed (%s), falling back to Glints", exc)
-        jobs = await scraper.search_glints(query, limit=10)
-        return jobs, False, "Glints (fallback)"
+        try:
+            jobs = await scraper.search_glints(query, limit=10)
+            return jobs, False, "Glints (fallback)"
+        except Exception as glints_exc:
+            raise RuntimeError(f"LinkedIn: {exc} | Glints: {glints_exc}") from glints_exc
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

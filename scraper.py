@@ -64,8 +64,6 @@ class LinkedInScraper:
         query_params: dict[str, Any] = {"keywords": effective_query, "location": location, "start": start}
         if jt_code := JOB_TYPE_MAP.get(job_type.lower()):
             query_params["f_JT"] = jt_code
-        if wt_code := WORK_TYPE_MAP.get(work_type.lower()):
-            query_params["f_WT"] = wt_code
         if tr_code := TIME_RANGE_MAP.get(time_range.lower()):
             query_params["f_TPR"] = tr_code
         params = urlencode(query_params)
